@@ -1,0 +1,107 @@
+--- a/mednafen/sound/OwlResampler.cpp	2026-12-27 19:03:47.799994600 +0000
++++ b/mednafen/sound/OwlResampler.cpp	2026-12-27 19:03:47.801102889 +0000
+@@ -28,6 +28,21 @@
+ 
+ #include "OwlResampler.h"
+ 
++/* GB300 build 2: integer FIR path.  The target CPU has no FPU, so the float
++ * multiply-accumulate in the resampler costs ~75% of a frame in software
++ * floating point.  With OWL_INT the samples stay int32, coefficients are
++ * Q24 int32 and the MAC is a 32x32->64 integer multiply-accumulate. */
++#ifdef SF2000
++#ifndef OWL_INT
++#define OWL_INT 1
++#endif
++#endif
++#ifdef OWL_INT
++#define OWL_FLOATOUT false
++#else
++#define OWL_FLOATOUT true
++#endif
++
+ extern retro_get_cpu_features_t perf_get_cpu_features_cb;
+ 
+ #ifndef M_PI
+@@ -147,20 +162,20 @@
+  if(lp_shift != 0 || hp_shift != 0)
+  {
+   if(mixin0 && mixin1)
+-   accum = ProcessLoop<2, true, 3, true, true, true>(count, accum, Buf(), mixin0->Buf(), mixin1->Buf(),	lp_shift, hp_shift, filter_state);
++   accum = ProcessLoop<2, true, 3, true, true, OWL_FLOATOUT>(count, accum, Buf(), mixin0->Buf(), mixin1->Buf(),	lp_shift, hp_shift, filter_state);
+   else if(mixin0)
+-   accum = ProcessLoop<1, true, 3, true, true, true>(count, accum, Buf(), mixin0->Buf(), NULL,		lp_shift, hp_shift, filter_state);
++   accum = ProcessLoop<1, true, 3, true, true, OWL_FLOATOUT>(count, accum, Buf(), mixin0->Buf(), NULL,		lp_shift, hp_shift, filter_state);
+   else
+-   accum = ProcessLoop<0, true, 3, true, true, true>(count, accum, Buf(), NULL, 	 NULL,		lp_shift, hp_shift, filter_state);
++   accum = ProcessLoop<0, true, 3, true, true, OWL_FLOATOUT>(count, accum, Buf(), NULL, 	 NULL,		lp_shift, hp_shift, filter_state);
+  }
+  else
+  {
+   if(mixin0 && mixin1)
+-   accum = ProcessLoop<2, true, 3, false, false, true>(count, accum, Buf(), mixin0->Buf(), mixin1->Buf());
++   accum = ProcessLoop<2, true, 3, false, false, OWL_FLOATOUT>(count, accum, Buf(), mixin0->Buf(), mixin1->Buf());
+   else if(mixin0)
+-   accum = ProcessLoop<1, true, 3, false, false, true>(count, accum, Buf(), mixin0->Buf());
++   accum = ProcessLoop<1, true, 3, false, false, OWL_FLOATOUT>(count, accum, Buf(), mixin0->Buf());
+   else
+-   accum = ProcessLoop<0, true, 3, false, false, true>(count, accum, Buf());
++   accum = ProcessLoop<0, true, 3, false, false, OWL_FLOATOUT>(count, accum, Buf());
+  }
+ }
+ 
+@@ -289,6 +304,23 @@
+  *accum_output = (acc[0] + acc[2]) + (acc[1] + acc[3]);
+ }
+ 
++#ifdef OWL_INT
++static INLINE void DoMAC_I32(const int32 *wave, const int32 *coeffs, int32 count, int32 *accum_output)
++{
++ int64 acc = 0;
++
++ for(int c = 0; c < count; c += 4)
++ {
++  acc += (int64)wave[c + 0] * coeffs[c + 0];
++  acc += (int64)wave[c + 1] * coeffs[c + 1];
++  acc += (int64)wave[c + 2] * coeffs[c + 2];
++  acc += (int64)wave[c + 3] * coeffs[c + 3];
++ }
++
++ *accum_output = (int32)((acc + (1 << 23)) >> 24);
++}
++#endif
++
+ #if defined(ARCH_X86)
+ 
+ #if defined(__x86_64__) && !defined(__ILP32__)
+@@ -504,6 +536,9 @@
+ 
+    while(InputIndex < max)
+    {
++#ifdef OWL_INT
++      DoMAC_I32(&InSamps[InputIndex].i32, &FIR_Coeffs[InputPhase][0].i32, NumCoeffs, I32Out);
++#else
+       bool handled      = false;
+       float* wave       = &InSamps[InputIndex].f;
+       float* coeffs     = &FIR_Coeffs[InputPhase][0].f;
+@@ -524,6 +559,7 @@
+ 
+       if (!handled)
+          DoMAC(wave, coeffs, coeff_count, I32Out);;
++#endif
+ 
+       I32Out++;
+       count++;
+@@ -790,9 +826,13 @@
+   {
+    double tmpcod = FilterBuf[i * NumPhases + sp] * NumPhases;	// Tasty cod.
+ 
++#ifdef OWL_INT
++   FIR_Coeffs[tp][i].i32 = (int32)floor(tmpcod * 16777216.0 + 0.5);
++#else
+    FIR_Coeffs[tp][i].f = FilterDenormal(tmpcod);
+    sum_d += FIR_Coeffs[tp][i].f;
+    sum_f4[i % 4] += FIR_Coeffs[tp][i].f;
++#endif
+   }
+  }
+ 
