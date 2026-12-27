@@ -1,5 +1,5 @@
---- a/libretro.cpp	2026-12-26 21:03:08.163410802 +0000
-+++ b/libretro.cpp	2026-12-26 21:03:08.165208104 +0000
+--- a/libretro.cpp	2026-12-27 19:03:47.797853326 +0000
++++ b/libretro.cpp	2026-12-27 19:03:47.798911639 +0000
 @@ -38,6 +38,80 @@
  
  #include "libretro_core_options.h"
@@ -43,7 +43,7 @@
 +   if (!pf_ms0)
 +   {
 +      pf_ms0 = ms_now; pf_cnt0 = pf_now();
-+      PF_LOG("[pcfx] profiling build 1, flags=%s, built %s %s\n", PF_STR(PF_TAG), __DATE__, __TIME__);
++      PF_LOG("[pcfx] profiling build 2, flags=%s, built %s %s\n", PF_STR(PF_TAG), __DATE__, __TIME__);
 +      return;
 +   }
 +   if ((uint32_t)(ms_now - pf_ms0) < 4000) return;
