@@ -34,11 +34,12 @@ jobs:
           git -C libretro-common checkout bd0fa760306cc92a4e791f2a5d2c5b127d0ee756
           test -f libretro-common/include/retro_inline.h
 
-      - name: Apply profiling patch
+      - name: Apply patches
         run: |
           set -e
           cd fw/cores/libretro-beetle-pcfx
           patch -p1 < "$GITHUB_WORKSPACE/patches/pcfx-profile.diff"
+          patch -p1 < "$GITHUB_WORKSPACE/patches/pcfx-owl-int.diff"
 
       - name: Build core
         run: |
@@ -51,6 +52,10 @@ jobs:
           set -e
           mkdir -p out
           cp fw/core_87000000 out/core_87000000
+          TC=/opt/mips32-mti-elf/2019.09-03-2/bin
+          bash "$GITHUB_WORKSPACE/patches/sfreport.sh" $TC/mips-mti-elf-objdump $TC/mips-mti-elf-c++filt fw/cores/libretro-beetle-pcfx > out/softfloat-report.txt || true
+          echo "--- functions using software floating point (top 25):"
+          head -25 out/softfloat-report.txt || true
           ls -l out
           sha256sum out/core_87000000 | tee out/SHA256SUMS.txt
 
