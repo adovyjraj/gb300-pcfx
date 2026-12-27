@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - name: O3
-            flags: "-O3 -ffast-math -DPF_TAG=O3"
+            flags: "-O3 -DPF_TAG=O3"
           - name: O2-stock
             flags: "-DPF_TAG=O2-stock"
     steps:
