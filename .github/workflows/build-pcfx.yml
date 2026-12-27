@@ -30,6 +30,9 @@ jobs:
           git clone https://github.com/madcock/libretro-beetle-pcfx.git fw/cores/libretro-beetle-pcfx
           cd fw/cores/libretro-beetle-pcfx
           git checkout e9b981e2e551d11c98c52282c9227961219455da
+          git clone https://github.com/madcock/libretro-common.git libretro-common
+          git -C libretro-common checkout bd0fa760306cc92a4e791f2a5d2c5b127d0ee756
+          test -f libretro-common/include/retro_inline.h
 
       - name: Apply profiling patch
         run: |
