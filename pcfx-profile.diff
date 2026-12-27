@@ -1,0 +1,234 @@
+--- a/libretro.cpp	2026-12-26 21:03:08.163410802 +0000
++++ b/libretro.cpp	2026-12-26 21:03:08.165208104 +0000
+@@ -38,6 +38,80 @@
+ 
+ #include "libretro_core_options.h"
+ 
++/* ================= GB300 profiling (pcfx build 1) =================
++ * Per-subsystem timing using the MIPS CP0 Count register. Absolute scale is
++ * calibrated against os_get_tick_count() (ms) every window, so the log shows
++ * microseconds per frame. Output goes to /mnt/sda1/log.txt via xlog(). */
++#ifdef SF2000
++extern "C" { uint32_t os_get_tick_count(void); void xlog(const char *fmt, ...); }
++static inline uint32_t pf_now(void) { uint32_t c; __asm__ __volatile__("mfc0 %0, $9" : "=r"(c)); return c; }
++#define PF_LOG xlog
++#else
++static inline uint32_t pf_now(void) { return 0; }
++static inline uint32_t os_get_tick_count(void) { return 0; }
++#define PF_LOG(...) ((void)0)
++#endif
++
++#ifndef PF_TAG
++#define PF_TAG O2-stock
++#endif
++#define PF_STR2(x) #x
++#define PF_STR(x) PF_STR2(x)
++
++enum { PF_RUN, PF_EMU, PF_V810, PF_KING_UPD, PF_ADPCM, PF_TIMER_IN, PF_KING_END, PF_SOUND,
++       PF_KING_START, PF_DEINT, PF_VIDEO_CB, PF_AUDIO_CB, PF_INPUT, PF_N };
++static uint32_t pf_acc[PF_N];
++static uint32_t pf_frames, pf_cnt0, pf_ms0, pf_skipped;
++#define PF_T0(v)     uint32_t v = pf_now()
++#define PF_ADD(id,v) (pf_acc[id] += pf_now() - (v))
++
++static uint32_t pf_us(uint32_t id, uint32_t frames, uint32_t cnt_per_us)
++{
++   if (!frames || !cnt_per_us) return 0;
++   return (pf_acc[id] / frames) / cnt_per_us;
++}
++
++static void pf_report(unsigned w, unsigned h, bool interlaced)
++{
++   uint32_t ms_now = os_get_tick_count();
++   if (!pf_ms0)
++   {
++      pf_ms0 = ms_now; pf_cnt0 = pf_now();
++      PF_LOG("[pcfx] profiling build 1, flags=%s, built %s %s\n", PF_STR(PF_TAG), __DATE__, __TIME__);
++      return;
++   }
++   if ((uint32_t)(ms_now - pf_ms0) < 4000) return;
++
++   uint32_t dms  = ms_now - pf_ms0;
++   uint32_t dcnt = pf_now() - pf_cnt0;
++   uint32_t cpm  = dcnt / dms;          /* Count ticks per millisecond */
++   uint32_t cpu  = cpm / 1000;          /* ticks per microsecond */
++   uint32_t fr   = pf_frames;
++   uint32_t fps10 = fr * 10000 / dms;
++
++   uint32_t v810 = pf_us(PF_V810, fr, cpu);
++   uint32_t evt  = pf_us(PF_KING_UPD, fr, cpu) + pf_us(PF_ADPCM, fr, cpu) + pf_us(PF_TIMER_IN, fr, cpu);
++   uint32_t cpu_only = v810 > evt ? v810 - evt : 0;
++
++   PF_LOG("[pcfx] %us: fps=%u.%u frames=%u frame=%uus count/ms=%u size=%ux%u%s\n",
++          (unsigned)(dms / 1000), (unsigned)(fps10 / 10), (unsigned)(fps10 % 10), (unsigned)fr,
++          (unsigned)pf_us(PF_RUN, fr, cpu), (unsigned)cpm, w, h, interlaced ? " interlaced" : "");
++   PF_LOG("[pcfx]   emu=%uus: v810_only=%u king_update=%u adpcm=%u timer_input=%u | king_start=%u king_end=%u sound_flush=%u\n",
++          (unsigned)pf_us(PF_EMU, fr, cpu), (unsigned)cpu_only,
++          (unsigned)pf_us(PF_KING_UPD, fr, cpu), (unsigned)pf_us(PF_ADPCM, fr, cpu),
++          (unsigned)pf_us(PF_TIMER_IN, fr, cpu), (unsigned)pf_us(PF_KING_START, fr, cpu),
++          (unsigned)pf_us(PF_KING_END, fr, cpu), (unsigned)pf_us(PF_SOUND, fr, cpu));
++   PF_LOG("[pcfx]   outside emu: input=%u deint=%u video_cb=%u audio_cb=%u\n",
++          (unsigned)pf_us(PF_INPUT, fr, cpu), (unsigned)pf_us(PF_DEINT, fr, cpu),
++          (unsigned)pf_us(PF_VIDEO_CB, fr, cpu), (unsigned)pf_us(PF_AUDIO_CB, fr, cpu));
++
++   for (int i = 0; i < PF_N; i++) pf_acc[i] = 0;
++   pf_frames = 0;
++   pf_ms0 = ms_now;
++   pf_cnt0 = pf_now();
++}
++/* ================= end profiling ================= */
++
+ struct retro_perf_callback perf_cb;
+ retro_get_cpu_features_t perf_get_cpu_features_cb = NULL;
+ retro_log_printf_t log_cb;
+@@ -207,16 +281,28 @@
+ static int32 MDFN_FASTCALL pcfx_event_handler(const v810_timestamp_t timestamp)
+ {
+    if (timestamp >= next_king_ts)
++   {
++      PF_T0(t);
+       next_king_ts = KING_Update(timestamp);
++      PF_ADD(PF_KING_UPD, t);
++   }
+ 
+-   if (timestamp >= next_pad_ts)
+-      next_pad_ts = FXINPUT_Update(timestamp);
+-
+-   if (timestamp >= next_timer_ts)
+-      next_timer_ts = FXTIMER_Update(timestamp);
++   if (timestamp >= next_pad_ts || timestamp >= next_timer_ts)
++   {
++      PF_T0(t);
++      if (timestamp >= next_pad_ts)
++         next_pad_ts = FXINPUT_Update(timestamp);
++      if (timestamp >= next_timer_ts)
++         next_timer_ts = FXTIMER_Update(timestamp);
++      PF_ADD(PF_TIMER_IN, t);
++   }
+ 
+    if (timestamp >= next_adpcm_ts)
++   {
++      PF_T0(t);
+       next_adpcm_ts = SoundBox_ADPCMUpdate(timestamp);
++      PF_ADD(PF_ADPCM, t);
++   }
+ 
+    return CalcNextTS();
+ }
+@@ -268,10 +354,18 @@
+    if (espec->VideoFormatChanged)
+       KING_SetPixelFormat(espec->surface->format);
+ 
+-   KING_StartFrame(fx_vdc_chips, espec);
++   {
++      PF_T0(t);
++      KING_StartFrame(fx_vdc_chips, espec);
++      PF_ADD(PF_KING_START, t);
++   }
+ 
+    v810_timestamp_t v810_timestamp;
+-   v810_timestamp = PCFX_V810.Run(pcfx_event_handler);
++   {
++      PF_T0(t);
++      v810_timestamp = PCFX_V810.Run(pcfx_event_handler);
++      PF_ADD(PF_V810, t);
++   }
+ 
+    PCFX_FixNonEvents();
+ 
+@@ -282,11 +376,19 @@
+    // Call KING_EndFrame() before SoundBox_Flush(), otherwise CD-DA audio distortion will occur due to sound data being updated
+    // after it was needed instead of before.
+    //
+-   KING_EndFrame(v810_timestamp);
++   {
++      PF_T0(t);
++      KING_EndFrame(v810_timestamp);
++      PF_ADD(PF_KING_END, t);
++   }
+ 
+    // new_base_ts is guaranteed to be <= v810_timestamp
+    v810_timestamp_t new_base_ts;
+-   espec->SoundBufSize = SoundBox_Flush(v810_timestamp, &new_base_ts, espec->SoundBuf, espec->SoundBufMaxSize);
++   {
++      PF_T0(t);
++      espec->SoundBufSize = SoundBox_Flush(v810_timestamp, &new_base_ts, espec->SoundBuf, espec->SoundBufMaxSize);
++      PF_ADD(PF_SOUND, t);
++   }
+ 
+    KING_ResetTS(new_base_ts);
+    FXTIMER_ResetTS(new_base_ts);
+@@ -1475,9 +1577,14 @@
+ 
+ void retro_run(void)
+ {
+-   input_poll_cb();
++   PF_T0(pf_run_t0);
++   {
++      PF_T0(t);
++      input_poll_cb();
+ 
+-   update_input();
++      update_input();
++      PF_ADD(PF_INPUT, t);
++   }
+ 
+    static int16_t sound_buf[0x10000];
+    static int32 rects[FB_MAX_HEIGHT];
+@@ -1499,7 +1606,12 @@
+       last_pixel_format       = spec.surface->format;
+    }
+ 
+-   Emulate(&spec);
++   {
++      PF_T0(t);
++      Emulate(&spec);
++      PF_ADD(PF_EMU, t);
++   }
++   bool pf_interlaced = spec.InterlaceOn;
+ 
+ #ifdef NEED_DEINTERLACER
+    if (spec.InterlaceOn)
+@@ -1507,7 +1619,11 @@
+       if (!PrevInterlaced)
+          deint.ClearState();
+ 
+-      deint.Process(spec.surface, spec.DisplayRect, spec.LineWidths, spec.InterlaceField);
++      {
++         PF_T0(t);
++         deint.Process(spec.surface, spec.DisplayRect, spec.LineWidths, spec.InterlaceField);
++         PF_ADD(PF_DEINT, t);
++      }
+ 
+       PrevInterlaced = true;
+ 
+@@ -1525,7 +1641,11 @@
+    height = spec.DisplayRect.h;
+ 
+    size_t pitch = FB_WIDTH * (spec.surface->format.bpp >> 3);
+-   video_cb(spec.surface->pixels + spec.surface->pitchinpix * spec.DisplayRect.y, width, height, pitch);
++   {
++      PF_T0(t);
++      video_cb(spec.surface->pixels + spec.surface->pitchinpix * spec.DisplayRect.y, width, height, pitch);
++      PF_ADD(PF_VIDEO_CB, t);
++   }
+ 
+    bool updated = false;
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+@@ -1537,7 +1657,15 @@
+    if (resolution_changed)
+       update_geometry(width, height);
+ 
+-   audio_batch_cb(spec.SoundBuf, spec.SoundBufSize);
++   {
++      PF_T0(t);
++      audio_batch_cb(spec.SoundBuf, spec.SoundBufSize);
++      PF_ADD(PF_AUDIO_CB, t);
++   }
++
++   PF_ADD(PF_RUN, pf_run_t0);
++   pf_frames++;
++   pf_report(width, height, pf_interlaced);
+ }
+ 
+ void retro_get_system_info(struct retro_system_info *info)

@@ -1,0 +1,58 @@
+name: Build PC-FX core (GB300)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container:
+      image: prosty/gb300-multicore-builder:v1.1-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: O3
+            flags: "-O3 -ffast-math -DPF_TAG=O3"
+          - name: O2-stock
+            flags: "-DPF_TAG=O2-stock"
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Get sources
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/tzubertowski/gb300_multicore.git fw
+          git clone --depth 1 https://github.com/madcock/libretro-common.git fw/libs/libretro-common
+          mkdir -p fw/cores
+          git clone https://github.com/madcock/libretro-beetle-pcfx.git fw/cores/libretro-beetle-pcfx
+          cd fw/cores/libretro-beetle-pcfx
+          git checkout e9b981e2e551d11c98c52282c9227961219455da
+
+      - name: Apply profiling patch
+        run: |
+          set -e
+          cd fw/cores/libretro-beetle-pcfx
+          patch -p1 < "$GITHUB_WORKSPACE/patches/pcfx-profile.diff"
+
+      - name: Build core
+        run: |
+          set -e
+          cd fw
+          make core_87000000 CONSOLE=pcfx CORE=cores/libretro-beetle-pcfx EXTRA_GCC_FLAGS="${{ matrix.flags }}"
+
+      - name: Collect result
+        run: |
+          set -e
+          mkdir -p out
+          cp fw/core_87000000 out/core_87000000
+          ls -l out
+          sha256sum out/core_87000000 | tee out/SHA256SUMS.txt
+
+      - name: Upload core
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcfx-core-${{ matrix.name }}
+          path: out/
